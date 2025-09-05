@@ -1,0 +1,29 @@
+/*
+ * Copyright (c) 2024
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/sensor/sths34pf80.h>
+
+&i2c0 {
+	status = "okay";
+	
+	sths34pf80: sths34pf80@5a {
+		compatible = "st,sths34pf80";
+		reg = <0x5a>;
+		
+		/* Optional interrupt pin (connected to P0.11) */
+		int-gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
+		
+		/* Sensor configuration using readable macros */
+		odr = <STHS34PF80_DT_ODR_15_HZ>;                    /* 15 Hz */
+		avg-tobject = <STHS34PF80_DT_AVG_32>;               /* 32 samples averaging */
+		avg-tambient = <STHS34PF80_DT_AVG_8>;               /* 8 samples averaging */
+		lpf-bandwidth = <STHS34PF80_DT_LPF_ODR_DIV_50>;     /* ODR/50 low-pass filter */
+		presence-threshold = <200>;                         /* Presence detection threshold */
+		motion-threshold = <200>;                           /* Motion detection threshold */
+		presence-hysteresis = <32>;                         /* Presence hysteresis */
+		motion-hysteresis = <32>;                           /* Motion hysteresis */
+		tambient-shock-threshold = <10>;                    /* Ambient shock threshold */
+	};
+};
