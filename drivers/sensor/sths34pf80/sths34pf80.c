@@ -1,713 +1,546 @@
 /*
  * Copyright (c) 2024
  * SPDX-License-Identifier: Apache-2.0
- *
- * Datasheet:
- * https://www.st.com/resource/en/datasheet/sths34pf80.pdf
  */
 
 #define DT_DRV_COMPAT st_sths34pf80
 
-#include <zephyr/drivers/sensor.h>
-#include <zephyr/kernel.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/sensor.h>
 #include <zephyr/init.h>
-#include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/__assert.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/pm/device.h>
+#include <zephyr/sys/byteorder.h>
 
 #include "sths34pf80.h"
 
+/* Temperature sensitivity constants from ST datasheet */
+#define STHS34PF80_TEMP_SENS_OBJECT   (2000) /* LSB/°C for object temperature */
+#define STHS34PF80_TEMP_SENS_AMBIENT  (100)  /* LSB/°C for ambient temperature */
+
 LOG_MODULE_REGISTER(STHS34PF80, CONFIG_SENSOR_LOG_LEVEL);
 
-/* Helper macros for temperature conversion */
-#define STHS34PF80_AMBIENT_TEMP_SENSITIVITY_LSB_PER_C   100
-#define STHS34PF80_OBJECT_TEMP_SENSITIVITY_LSB_PER_C    2000
-// #define STHS34PF80_TEMP_OFFSET_C                        25
-
-int sths34pf80_reg_read(const struct device *dev, uint8_t reg, uint8_t *val)
+/* I2C wrapper functions for ST API */
+static int32_t sths34pf80_i2c_read(void *handle, uint8_t reg, uint8_t *data, uint16_t len)
 {
-	const struct sths34pf80_config *config = dev->config;
-
-	return i2c_reg_read_byte_dt(&config->i2c, reg, val);
+	const struct device *dev = (const struct device *)handle;
+	const struct sths34pf80_config *cfg = dev->config;
+	
+	return i2c_burst_read_dt(&cfg->i2c, reg, data, len);
 }
 
-int sths34pf80_reg_write(const struct device *dev, uint8_t reg, uint8_t val)
+static int32_t sths34pf80_i2c_write(void *handle, uint8_t reg, const uint8_t *data, uint16_t len)
 {
-	const struct sths34pf80_config *config = dev->config;
-
-	return i2c_reg_write_byte_dt(&config->i2c, reg, val);
+	const struct device *dev = (const struct device *)handle;
+	const struct sths34pf80_config *cfg = dev->config;
+	
+	return i2c_burst_write_dt(&cfg->i2c, reg, data, len);
 }
 
-int sths34pf80_reg_read_multiple(const struct device *dev, uint8_t reg,
-					uint8_t *buf, uint8_t len)
+static void sths34pf80_delay_ms(uint32_t ms)
 {
-	const struct sths34pf80_config *config = dev->config;
-
-	return i2c_burst_read_dt(&config->i2c, reg, buf, len);
+	k_msleep(ms);
 }
 
-int sths34pf80_reg_write_multiple(const struct device *dev, uint8_t reg,
-					 uint8_t *buf, uint8_t len)
+/* Initialize ST API context with I2C functions */
+static void sths34pf80_init_ctx(const struct device *dev)
 {
-	const struct sths34pf80_config *config = dev->config;
-
-	return i2c_burst_write_dt(&config->i2c, reg, buf, len);
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+	
+	ctx->write_reg = sths34pf80_i2c_write;
+	ctx->read_reg = sths34pf80_i2c_read;
+	ctx->mdelay = sths34pf80_delay_ms;
+	ctx->handle = (void *)dev;
 }
 
-int sths34pf80_func_read(const struct device *dev, uint8_t addr, uint8_t *val)
-{
-	int ret;
 
-	/* Access embedded functions page */
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_PAGE_RW, 0x40);
-	if (ret < 0) {
-		return ret;
-	}
 
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_CFG_ADDR, addr);
-	if (ret < 0) {
-		return ret;
-	}
-
-	ret = sths34pf80_reg_read(dev, STHS34PF80_FUNC_CFG_DATA, val);
-	if (ret < 0) {
-		return ret;
-	}
-
-	/* Exit embedded functions page */
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_PAGE_RW, 0x00);
-
-	return ret;
-}
-
-int sths34pf80_func_write(const struct device *dev, uint8_t addr, uint8_t val)
-{
-	int ret;
-
-	/* Access embedded functions page */
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_PAGE_RW, 0x40);
-	if (ret < 0) {
-		return ret;
-	}
-
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_CFG_ADDR, addr);
-	if (ret < 0) {
-		return ret;
-	}
-
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_CFG_DATA, val);
-	if (ret < 0) {
-		return ret;
-	}
-
-	/* Exit embedded functions page */
-	ret = sths34pf80_reg_write(dev, STHS34PF80_FUNC_PAGE_RW, 0x00);
-
-	return ret;
-}
-
-static int sths34pf80_odr_to_reg(uint8_t odr)
-{
-	switch (odr) {
-	case 0:
-		return STHS34PF80_ODR_0_25_HZ;
-	case 1:
-		return STHS34PF80_ODR_0_5_HZ;
-	case 2:
-		return STHS34PF80_ODR_1_HZ;
-	case 3:
-		return STHS34PF80_ODR_2_HZ;
-	case 4:
-		return STHS34PF80_ODR_4_HZ;
-	case 5:
-		return STHS34PF80_ODR_8_HZ;
-	case 6:
-		return STHS34PF80_ODR_15_HZ;
-	case 7:
-		return STHS34PF80_ODR_30_HZ;
-	default:
-		return -EINVAL;
-	}
-}
-
-static int sths34pf80_avg_to_reg(uint16_t avg)
-{
-	switch (avg) {
-	case 8:
-		return STHS34PF80_AVG_8;
-	case 32:
-		return STHS34PF80_AVG_32;
-	case 128:
-		return STHS34PF80_AVG_128;
-	case 512:
-		return STHS34PF80_AVG_512;
-	default:
-		return -EINVAL;
-	}
-}
-
-static int sths34pf80_lpf_to_reg(uint16_t lpf)
-{
-	switch (lpf) {
-	case 9:
-		return STHS34PF80_LPF_ODR_DIV_9;
-	case 20:
-		return STHS34PF80_LPF_ODR_DIV_20;
-	case 50:
-		return STHS34PF80_LPF_ODR_DIV_50;
-	case 100:
-		return STHS34PF80_LPF_ODR_DIV_100;
-	case 200:
-		return STHS34PF80_LPF_ODR_DIV_200;
-	case 400:
-		return STHS34PF80_LPF_ODR_DIV_400;
-	case 800:
-		return STHS34PF80_LPF_ODR_DIV_800;
-	default:
-		return -EINVAL;
-	}
-}
-
-static void sths34pf80_ambient_temp_convert(struct sensor_value *val, int16_t raw_temp)
-{
-	/* Ambient temperature in Celsius: raw_value / 100 */
-	int32_t temp_int = raw_temp / STHS34PF80_AMBIENT_TEMP_SENSITIVITY_LSB_PER_C;
-	int32_t remainder = raw_temp % STHS34PF80_AMBIENT_TEMP_SENSITIVITY_LSB_PER_C;
-
-	val->val1 = temp_int;
-	val->val2 = (remainder * 1000000) / STHS34PF80_AMBIENT_TEMP_SENSITIVITY_LSB_PER_C;
-
-	LOG_DBG("Ambient temp convert: raw=%d, temp_part=%d, remainder=%d, final=%d.%06d°C",
-		raw_temp, temp_int, remainder, val->val1, val->val2);
-}
-
-static void sths34pf80_object_temp_convert(struct sensor_value *val, int16_t raw_temp)
-{
-	/* Object temperature in Celsius: raw_value / 2000 */
-	int32_t temp_int = raw_temp / STHS34PF80_OBJECT_TEMP_SENSITIVITY_LSB_PER_C;
-	int32_t remainder = raw_temp % STHS34PF80_OBJECT_TEMP_SENSITIVITY_LSB_PER_C;
-
-	val->val1 = temp_int;
-	val->val2 = (remainder * 1000000) / STHS34PF80_OBJECT_TEMP_SENSITIVITY_LSB_PER_C;
-
-	LOG_DBG("Object temp convert: raw=%d, temp_part=%d, remainder=%d, final=%d.%06d°C",
-		raw_temp, temp_int, remainder, val->val1, val->val2);
-}
 
 static int sths34pf80_sample_fetch(const struct device *dev, enum sensor_channel chan)
 {
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
 	struct sths34pf80_data *data = dev->data;
-	uint8_t buf[2];
+	sths34pf80_tmos_drdy_status_t drdy;
 	int ret;
 
-	__ASSERT_NO_MSG(chan == SENSOR_CHAN_ALL ||
-			 chan == SENSOR_CHAN_AMBIENT_TEMP ||
-			 chan == STHS34PF80_CHAN_OBJECT_TEMP ||
-			 chan == SENSOR_CHAN_PROX ||
-			 chan == STHS34PF80_CHAN_MOTION);
-
-	/* Check data ready status */
-	uint8_t status;
-	ret = sths34pf80_reg_read(dev, STHS34PF80_STATUS, &status);
-	if (ret < 0) {
-		LOG_ERR("Failed to read status register");
-		return ret;
+	if (chan != SENSOR_CHAN_ALL) {
+		LOG_WRN("Unsupported channel: %d", chan);
+		return -ENOTSUP;
 	}
 
-	LOG_DBG("Status register: 0x%02x, DRDY: %s", status,
-		(status & STHS34PF80_STATUS_DRDY) ? "ready" : "not ready");
+	/* Check if data is ready using ST API */
+	ret = sths34pf80_tmos_drdy_status_get(ctx, &drdy);
+	if (ret != 0) {
+		LOG_ERR("Failed to check data ready status: %d", ret);
+		return -EIO;
+	}
 
-	if (!(status & STHS34PF80_STATUS_DRDY)) {
-		LOG_DBG("Data not ready");
+	if (!drdy.drdy) {
+		LOG_DBG("Data not ready, skipping fetch");
 		return -EBUSY;
 	}
 
-	if (chan == SENSOR_CHAN_ALL || chan == SENSOR_CHAN_AMBIENT_TEMP) {
-		/* Read ambient temperature */
-		ret = sths34pf80_reg_read_multiple(dev, STHS34PF80_TAMBIENT_L, buf, 2);
-		if (ret < 0) {
-			LOG_ERR("Failed to read ambient temperature");
-			return ret;
-		}
-		uint16_t raw_unsigned = sys_le16_to_cpu(*(uint16_t *)buf);
-		data->ambient_temp = (int16_t)raw_unsigned;
-		LOG_DBG("Ambient temp: raw_bytes=[0x%02x,0x%02x], unsigned=0x%04x (%u), signed=%d",
-			buf[0], buf[1], raw_unsigned, raw_unsigned, data->ambient_temp);
+	/* Fetch all sensor data using ST API */
+	ret = sths34pf80_tambient_raw_get(ctx, &data->ambient_temp);
+	if (ret != 0) {
+		LOG_ERR("Failed to read ambient temperature: %d", ret);
+		return -EIO;
 	}
 
-	if (chan == SENSOR_CHAN_ALL || (enum sths34pf80_channel)chan == STHS34PF80_CHAN_OBJECT_TEMP) {
-		/* Read object temperature */
-		ret = sths34pf80_reg_read_multiple(dev, STHS34PF80_TOBJECT_L, buf, 2);
-		if (ret < 0) {
-			LOG_ERR("Failed to read object temperature");
-			return ret;
-		}
-		uint16_t raw_unsigned = sys_le16_to_cpu(*(uint16_t *)buf);
-		data->object_temp = (int16_t)raw_unsigned;
-		LOG_DBG("Object temp: raw_bytes=[0x%02x,0x%02x], unsigned=0x%04x (%u), signed=%d",
-			buf[0], buf[1], raw_unsigned, raw_unsigned, data->object_temp);
+	ret = sths34pf80_tobject_raw_get(ctx, &data->object_temp);
+	if (ret != 0) {
+		LOG_ERR("Failed to read object temperature: %d", ret);
+		return -EIO;
 	}
 
-	if (chan == SENSOR_CHAN_ALL || chan == SENSOR_CHAN_PROX) {
-		/* Read presence value */
-		ret = sths34pf80_reg_read_multiple(dev, STHS34PF80_TPRESENCE_L, buf, 2);
-		if (ret < 0) {
-			LOG_ERR("Failed to read presence value");
-			return ret;
-		}
-		data->presence_value = (int16_t)sys_le16_to_cpu(*(uint16_t *)buf);
+	ret = sths34pf80_tpresence_raw_get(ctx, &data->presence);
+	if (ret != 0) {
+		LOG_ERR("Failed to read presence: %d", ret);
+		return -EIO;
 	}
 
-	if (chan == SENSOR_CHAN_ALL || (enum sths34pf80_channel)chan == STHS34PF80_CHAN_MOTION) {
-		/* Read motion value */
-		ret = sths34pf80_reg_read_multiple(dev, STHS34PF80_TMOTION_L, buf, 2);
-		if (ret < 0) {
-			LOG_ERR("Failed to read motion value");
-			return ret;
-		}
-		data->motion_value = (int16_t)sys_le16_to_cpu(*(uint16_t *)buf);
+	ret = sths34pf80_tmotion_raw_get(ctx, &data->motion);
+	if (ret != 0) {
+		LOG_ERR("Failed to read motion: %d", ret);
+		return -EIO;
 	}
 
-	/* Read function status for detection flags */
-	ret = sths34pf80_reg_read(dev, STHS34PF80_FUNC_STATUS, &data->func_status);
-	if (ret < 0) {
-		LOG_ERR("Failed to read function status");
-		return ret;
+	/* Get status flags using ST API */
+	sths34pf80_tmos_func_status_t func_status;
+	ret = sths34pf80_tmos_func_status_get(ctx, &func_status);
+	if (ret != 0) {
+		LOG_ERR("Failed to read function status: %d", ret);
+		return -EIO;
 	}
+
+	data->presence_detected = func_status.pres_flag;
+	data->motion_detected = func_status.mot_flag;
+	
+	LOG_DBG("Sample fetch: ambient=%d, object=%d, presence=%d, motion=%d", 
+		data->ambient_temp, data->object_temp, data->presence, data->motion);
+	LOG_DBG("Detection flags: presence=%s, motion=%s", 
+		data->presence_detected ? "yes" : "no",
+		data->motion_detected ? "yes" : "no");
 
 	return 0;
 }
 
-static int sths34pf80_channel_get(const struct device *dev,
-				  enum sensor_channel chan,
+static int sths34pf80_channel_get(const struct device *dev, enum sensor_channel chan,
 				  struct sensor_value *val)
 {
 	struct sths34pf80_data *data = dev->data;
 
-	LOG_DBG("Channel get: requested chan=%d", (uint32_t)chan);
-
-	switch ((uint32_t)chan) {
+	switch ((int)chan) {
 	case SENSOR_CHAN_AMBIENT_TEMP:
-		sths34pf80_ambient_temp_convert(val, data->ambient_temp);
-		LOG_INF("Ambient temperature: %d.%06d°C", val->val1, val->val2);
+		/* Convert using ST datasheet sensitivity: 100 LSB/°C */
+		val->val1 = data->ambient_temp / STHS34PF80_TEMP_SENS_AMBIENT;
+		val->val2 = ((data->ambient_temp % STHS34PF80_TEMP_SENS_AMBIENT) * 1000000) / STHS34PF80_TEMP_SENS_AMBIENT;
 		break;
 	case STHS34PF80_CHAN_OBJECT_TEMP:
-		sths34pf80_object_temp_convert(val, data->object_temp);
-		LOG_INF("Object temperature: %d.%06d°C", val->val1, val->val2);
+		/* Convert using ST datasheet sensitivity: 2000 LSB/°C */
+		val->val1 = data->object_temp / STHS34PF80_TEMP_SENS_OBJECT;
+		val->val2 = ((data->object_temp % STHS34PF80_TEMP_SENS_OBJECT) * 1000000) / STHS34PF80_TEMP_SENS_OBJECT;
 		break;
 	case SENSOR_CHAN_PROX:
-		/* Return detection flag (1 = presence detected, 0 = no presence) */
-		val->val1 = !!(data->func_status & STHS34PF80_FUNC_STATUS_TPRESENCE_FLAG);
+		val->val1 = data->presence_detected ? 1 : 0;
 		val->val2 = 0;
-		LOG_DBG("Presence: %s (func_status=0x%02x)", val->val1 ? "detected" : "not detected",
-			data->func_status);
 		break;
 	case STHS34PF80_CHAN_MOTION:
-		/* Return detection flag (1 = motion detected, 0 = no motion) */
-		val->val1 = !!(data->func_status & STHS34PF80_FUNC_STATUS_TMOTION_FLAG);
+		val->val1 = data->motion_detected ? 1 : 0;
 		val->val2 = 0;
-		LOG_DBG("Motion: %s (func_status=0x%02x)", val->val1 ? "detected" : "not detected",
-			data->func_status);
 		break;
 	default:
-		LOG_ERR("Unsupported channel: %d", (uint32_t)chan);
 		return -ENOTSUP;
 	}
 
 	return 0;
 }
 
-static int sths34pf80_attr_set(const struct device *dev,
-			       enum sensor_channel chan,
-			       enum sensor_attribute attr,
-			       const struct sensor_value *val)
+static int sths34pf80_power_down(const struct device *dev, sths34pf80_tmos_odr_t *saved_odr)
 {
-	uint8_t reg_val;
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
 	int ret;
 
-	switch (attr) {
-	case SENSOR_ATTR_SAMPLING_FREQUENCY:
-		if (chan != SENSOR_CHAN_ALL) {
-			return -ENOTSUP;
-		}
-
-		ret = sths34pf80_odr_to_reg(val->val1);
-		if (ret < 0) {
-			return ret;
-		}
-
-		ret = sths34pf80_reg_read(dev, STHS34PF80_CTRL1, &reg_val);
-		if (ret < 0) {
-			return ret;
-		}
-
-		reg_val = (reg_val & ~STHS34PF80_CTRL1_ODR_MASK) | ret;
-		return sths34pf80_reg_write(dev, STHS34PF80_CTRL1, reg_val);
-
-	case SENSOR_ATTR_UPPER_THRESH:
-		if (chan == SENSOR_CHAN_PROX) {
-			/* Set presence threshold */
-			uint16_t threshold = (uint16_t)val->val1;
-			ret = sths34pf80_func_write(dev, STHS34PF80_PRESENCE_THS_L,
-						   threshold & 0xFF);
-			if (ret < 0) {
-				return ret;
-			}
-			return sths34pf80_func_write(dev, STHS34PF80_PRESENCE_THS_H,
-						    (threshold >> 8) & 0xFF);
-		} else if ((enum sths34pf80_channel)chan == STHS34PF80_CHAN_MOTION) {
-			/* Set motion threshold */
-			uint16_t threshold = (uint16_t)val->val1;
-			ret = sths34pf80_func_write(dev, STHS34PF80_MOTION_THS_L,
-						   threshold & 0xFF);
-			if (ret < 0) {
-				return ret;
-			}
-			return sths34pf80_func_write(dev, STHS34PF80_MOTION_THS_H,
-						    (threshold >> 8) & 0xFF);
-		}
-		return -ENOTSUP;
-
-	case SENSOR_ATTR_HYSTERESIS:
-		if (chan == SENSOR_CHAN_PROX) {
-			/* Set presence hysteresis */
-			return sths34pf80_func_write(dev, STHS34PF80_HYST_PRESENCE,
-						    (uint8_t)val->val1);
-		} else if ((enum sths34pf80_channel)chan == STHS34PF80_CHAN_MOTION) {
-			/* Set motion hysteresis */
-			return sths34pf80_func_write(dev, STHS34PF80_HYST_MOTION,
-						    (uint8_t)val->val1);
-		}
-		return -ENOTSUP;
-
-	default:
-		return -ENOTSUP;
+	/* Get current ODR using ST API */
+	ret = sths34pf80_tmos_odr_get(ctx, saved_odr);
+	if (ret != 0) {
+		LOG_ERR("Failed to get current ODR: %d", ret);
+		return -EIO;
 	}
+
+	/* Power down if not already powered down */
+	if (*saved_odr != STHS34PF80_TMOS_ODR_OFF) {
+		ret = sths34pf80_tmos_odr_set(ctx, STHS34PF80_TMOS_ODR_OFF);
+		if (ret != 0) {
+			LOG_ERR("Failed to power down device: %d", ret);
+			return -EIO;
+		}
+		LOG_DBG("Device powered down, saved ODR: %d", *saved_odr);
+	}
+
+	return 0;
 }
 
-#ifdef CONFIG_PM_DEVICE
-static int sths34pf80_reset_algo(const struct device *dev)
+static int sths34pf80_restore_odr(const struct device *dev, sths34pf80_tmos_odr_t saved_odr)
 {
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
 	int ret;
 
-	/* Reset algorithms following AN5867 Section 7.4 procedure:
-	 * 1. Set ALGO_RESET bit to 1
-	 * 2. Set ALGO_RESET bit to 0
-	 */
-	ret = sths34pf80_func_write(dev, STHS34PF80_ALGO_CONFIG,
-				   STHS34PF80_ALGO_CONFIG_ALGO_RESET);
+	if (saved_odr == STHS34PF80_TMOS_ODR_OFF) {
+		return 0; /* Already in power-down */
+	}
+
+	/* Reset algorithm before changing ODR using ST API */
+	ret = sths34pf80_algo_reset(ctx);
+	if (ret != 0) {
+		LOG_ERR("Failed to reset algorithm: %d", ret);
+		return -EIO;
+	}
+
+	/* Restore ODR using ST API */
+	ret = sths34pf80_tmos_odr_set(ctx, saved_odr);
+	if (ret != 0) {
+		LOG_ERR("Failed to restore ODR: %d", ret);
+		return -EIO;
+	}
+
+	LOG_DBG("ODR restored to: %d", saved_odr);
+	return 0;
+}
+
+static int sths34pf80_config_algo(const struct device *dev)
+{
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+	sths34pf80_tmos_odr_t saved_odr;
+	int ret;
+
+	LOG_INF("Configuring algorithm with presence_threshold=%d, motion_threshold=%d", 
+		cfg->presence_threshold, cfg->motion_threshold);
+
+	/* Power down before configuring embedded functions */
+	ret = sths34pf80_power_down(dev, &saved_odr);
 	if (ret < 0) {
-		LOG_ERR("Failed to set ALGO_RESET bit");
+		LOG_ERR("Failed to power down for algo config: %d", ret);
 		return ret;
 	}
 
-	ret = sths34pf80_func_write(dev, STHS34PF80_ALGO_CONFIG, 0x00);
+	/* Configure presence detection using ST API */
+	ret = sths34pf80_presence_threshold_set(ctx, cfg->presence_threshold);
+	if (ret != 0) {
+		LOG_ERR("Failed to set presence threshold: %d", ret);
+		goto restore_power;
+	}
+
+	ret = sths34pf80_presence_hysteresis_set(ctx, cfg->presence_hysteresis);
+	if (ret != 0) {
+		LOG_ERR("Failed to set presence hysteresis: %d", ret);
+		goto restore_power;
+	}
+
+	/* Configure motion detection using ST API */
+	ret = sths34pf80_motion_threshold_set(ctx, cfg->motion_threshold);
+	if (ret != 0) {
+		LOG_ERR("Failed to set motion threshold: %d", ret);
+		goto restore_power;
+	}
+
+	ret = sths34pf80_motion_hysteresis_set(ctx, cfg->motion_hysteresis);
+	if (ret != 0) {
+		LOG_ERR("Failed to set motion hysteresis: %d", ret);
+		goto restore_power;
+	}
+
+	/* Set pulsed interrupt mode using ST API */
+	ret = sths34pf80_int_or_pulsed_set(ctx, 1);
+	if (ret != 0) {
+		LOG_ERR("Failed to set pulsed mode: %d", ret);
+		goto restore_power;
+	}
+
+	/* Verify configuration by reading back */
+	uint16_t readback_val;
+	ret = sths34pf80_presence_threshold_get(ctx, &readback_val);
+	if (ret == 0) {
+		LOG_DBG("Presence threshold readback: %d", readback_val);
+	}
+
+	uint8_t readback_hyst;
+	ret = sths34pf80_presence_hysteresis_get(ctx, &readback_hyst);
+	if (ret == 0) {
+		LOG_DBG("Presence hysteresis readback: %d", readback_hyst);
+	}
+
+restore_power:
+	/* Restore ODR */
+	int restore_ret = sths34pf80_restore_odr(dev, saved_odr);
+	if (restore_ret < 0) {
+		LOG_ERR("Failed to restore ODR: %d", restore_ret);
+		return restore_ret;
+	}
+
+	if (ret == 0) {
+		LOG_INF("Algorithm configuration complete");
+	}
+	return ret == 0 ? 0 : -EIO;
+}
+
+static sths34pf80_avg_tambient_num_t sths34pf80_avg_tambient_to_st(uint16_t avg_val)
+{
+	switch (avg_val) {
+	case 8: return STHS34PF80_AVG_T_8;
+	case 4: return STHS34PF80_AVG_T_4;
+	case 2: return STHS34PF80_AVG_T_2;
+	case 1: return STHS34PF80_AVG_T_1;
+	default: return STHS34PF80_AVG_T_8;
+	}
+}
+
+static sths34pf80_avg_tobject_num_t sths34pf80_avg_tobject_to_st(uint16_t avg_val)
+{
+	switch (avg_val) {
+	case 2: return STHS34PF80_AVG_TMOS_2;
+	case 8: return STHS34PF80_AVG_TMOS_8;
+	case 32: return STHS34PF80_AVG_TMOS_32;
+	case 128: return STHS34PF80_AVG_TMOS_128;
+	default: return STHS34PF80_AVG_TMOS_32;
+	}
+}
+
+static sths34pf80_tmos_odr_t sths34pf80_odr_to_st(uint8_t odr)
+{
+	switch (odr) {
+	case STHS34PF80_ODR_POWERDOWN: return STHS34PF80_TMOS_ODR_OFF;
+	case STHS34PF80_ODR_0_25_HZ: return STHS34PF80_TMOS_ODR_AT_0Hz25;
+	case STHS34PF80_ODR_0_5_HZ: return STHS34PF80_TMOS_ODR_AT_0Hz50;
+	case STHS34PF80_ODR_1_HZ: return STHS34PF80_TMOS_ODR_AT_1Hz;
+	case STHS34PF80_ODR_2_HZ: return STHS34PF80_TMOS_ODR_AT_2Hz;
+	case STHS34PF80_ODR_4_HZ: return STHS34PF80_TMOS_ODR_AT_4Hz;
+	case STHS34PF80_ODR_8_HZ: return STHS34PF80_TMOS_ODR_AT_8Hz;
+	case STHS34PF80_ODR_15_HZ: return STHS34PF80_TMOS_ODR_AT_15Hz;
+	case STHS34PF80_ODR_30_HZ: return STHS34PF80_TMOS_ODR_AT_30Hz;
+	default: return STHS34PF80_TMOS_ODR_AT_1Hz;
+	}
+}
+
+static int sths34pf80_setup(const struct device *dev)
+{
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+	int ret;
+
+	LOG_INF("Starting device setup");
+
+	/* Perform software reset using ST API */
+	LOG_INF("Performing software reset");
+	ret = sths34pf80_boot_set(ctx, 1);
+	if (ret != 0) {
+		LOG_ERR("Failed to reset device: %d", ret);
+		return -EIO;
+	}
+
+	k_msleep(10); /* Wait for reset completion per ST driver */
+
+	/* Configure averaging using ST API */
+	sths34pf80_avg_tambient_num_t avg_tamb = sths34pf80_avg_tambient_to_st(cfg->avg_tambient);
+	sths34pf80_avg_tobject_num_t avg_tobj = sths34pf80_avg_tobject_to_st(cfg->avg_tobject);
+	
+	LOG_INF("Setting averaging: tambient=%d, tobject=%d",
+		cfg->avg_tambient, cfg->avg_tobject);
+		
+	ret = sths34pf80_avg_tambient_num_set(ctx, avg_tamb);
+	if (ret != 0) {
+		LOG_ERR("Failed to set ambient temperature averaging: %d", ret);
+		return -EIO;
+	}
+
+	ret = sths34pf80_avg_tobject_num_set(ctx, avg_tobj);
+	if (ret != 0) {
+		LOG_ERR("Failed to set object temperature averaging: %d", ret);
+		return -EIO;
+	}
+
+	/* Configure gain using ST API */
+	sths34pf80_gain_mode_t gain_mode = (cfg->gain == STHS34PF80_GAIN_WIDE) ? 
+		STHS34PF80_GAIN_WIDE_MODE : STHS34PF80_GAIN_DEFAULT_MODE;
+	LOG_INF("Setting gain mode: 0x%02x", gain_mode);
+	ret = sths34pf80_gain_mode_set(ctx, gain_mode);
+	if (ret != 0) {
+		LOG_ERR("Failed to set gain mode: %d", ret);
+		return -EIO;
+	}
+
+	/* Enable block data update using ST API */
+	ret = sths34pf80_block_data_update_set(ctx, 1);
+	if (ret != 0) {
+		LOG_ERR("Failed to enable block data update: %d", ret);
+		return -EIO;
+	}
+
+	/* Configure algorithm parameters */
+	ret = sths34pf80_config_algo(dev);
 	if (ret < 0) {
-		LOG_ERR("Failed to clear ALGO_RESET bit");
+		LOG_ERR("Failed to configure algorithm: %d", ret);
 		return ret;
 	}
 
-	LOG_DBG("Algorithm reset completed");
-	return 0;
-}
-
-static int sths34pf80_pm_action(const struct device *dev, enum pm_device_action action)
-{
-	const struct sths34pf80_config *config = dev->config;
-	uint8_t ctrl1_reg;
-	int ret;
-
-	switch (action) {
-	case PM_DEVICE_ACTION_SUSPEND:
-		/* Enter power-down mode following AN5867 Section 3.1:
-		 * 1. Read current CTRL1 register
-		 * 2. Set ODR[3:0] = 0000 to enter power-down mode (1.5µA)
-		 * 3. Keep other bits unchanged (BDU, AVG_T)
-		 */
-		LOG_DBG("Entering power-down mode");
-
-		ret = sths34pf80_reg_read(dev, STHS34PF80_CTRL1, &ctrl1_reg);
-		if (ret < 0) {
-			LOG_ERR("Failed to read CTRL1 register for suspend");
-			return ret;
-		}
-
-		/* Clear ODR bits to enter power-down mode */
-		ctrl1_reg &= ~STHS34PF80_CTRL1_ODR_MASK;
-
-		ret = sths34pf80_reg_write(dev, STHS34PF80_CTRL1, ctrl1_reg);
-		if (ret < 0) {
-			LOG_ERR("Failed to enter power-down mode");
-			return ret;
-		}
-
-		LOG_INF("STHS34PF80 entered power-down mode (1.5µA)");
-		break;
-
-	case PM_DEVICE_ACTION_RESUME:
-		/* Exit power-down mode following AN5867 Section 3.3:
-		 * 1. Restore ODR from device tree configuration
-		 * 2. Reset embedded algorithms (AN5867 Section 7.4)
-		 * 3. Wait for stabilization
-		 */
-		LOG_DBG("Resuming from power-down mode");
-
-		ret = sths34pf80_reg_read(dev, STHS34PF80_CTRL1, &ctrl1_reg);
-		if (ret < 0) {
-			LOG_ERR("Failed to read CTRL1 register for resume");
-			return ret;
-		}
-
-		/* Restore ODR from device tree config */
-		int odr_reg = sths34pf80_odr_to_reg(config->odr);
-		if (odr_reg < 0) {
-			LOG_ERR("Invalid ODR value during resume: %d", config->odr);
-			return odr_reg;
-		}
-
-		ctrl1_reg = (ctrl1_reg & ~STHS34PF80_CTRL1_ODR_MASK) | odr_reg;
-
-		ret = sths34pf80_reg_write(dev, STHS34PF80_CTRL1, ctrl1_reg);
-		if (ret < 0) {
-			LOG_ERR("Failed to restore ODR during resume");
-			return ret;
-		}
-
-		/* Reset embedded algorithms as per AN5867 Section 7.4 */
-		ret = sths34pf80_reset_algo(dev);
-		if (ret < 0) {
-			LOG_ERR("Failed to reset algorithms during resume");
-			return ret;
-		}
-
-		/* Allow sensor to stabilize */
-		k_msleep(5);
-
-		LOG_INF("STHS34PF80 resumed from power-down mode");
-		break;
-
-	default:
-		return -ENOTSUP;
+	/* Set ODR to enable device using ST API */
+	sths34pf80_tmos_odr_t st_odr = sths34pf80_odr_to_st(cfg->odr);
+	LOG_INF("Enabling device with ODR=%d", cfg->odr);
+	ret = sths34pf80_tmos_odr_set(ctx, st_odr);
+	if (ret != 0) {
+		LOG_ERR("Failed to set ODR and enable device: %d", ret);
+		return -EIO;
 	}
 
+	/* Verify configuration by reading back key settings */
+	sths34pf80_tmos_odr_t readback_odr;
+	ret = sths34pf80_tmos_odr_get(ctx, &readback_odr);
+	if (ret == 0) {
+		LOG_INF("ODR readback: %d", readback_odr);
+	}
+
+	sths34pf80_avg_tambient_num_t readback_avg_tamb;
+	ret = sths34pf80_avg_tambient_num_get(ctx, &readback_avg_tamb);
+	if (ret == 0) {
+		LOG_INF("Tambient averaging readback: %d", readback_avg_tamb);
+	}
+
+	LOG_INF("Device setup complete");
 	return 0;
 }
-#endif /* CONFIG_PM_DEVICE */
 
 static int sths34pf80_init(const struct device *dev)
 {
-	const struct sths34pf80_config *config = dev->config;
-	uint8_t who_am_i, reg_val;
-	int ret, odr_reg, avg_tobj_reg, avg_tamb_reg, lpf_reg;
+	const struct sths34pf80_config *cfg = dev->config;
+	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
+	uint8_t who_am_i;
+	int ret;
 
-	LOG_INF("Initializing STHS34PF80 sensor");
+	LOG_INF("=== STHS34PF80 Initialization Starting ===");
+	
+	/* Initialize ST API context with I2C functions */
+	sths34pf80_init_ctx(dev);
+	
+	LOG_INF("I2C bus: %s, address: 0x%02x", cfg->i2c.bus->name, cfg->i2c.addr);
+	LOG_INF("Config: odr=%d, avg_tobject=%d, avg_tambient=%d", 
+		cfg->odr, cfg->avg_tobject, cfg->avg_tambient);
+	LOG_INF("Config: presence_threshold=%d, motion_threshold=%d",
+		cfg->presence_threshold, cfg->motion_threshold);
 
-	if (!device_is_ready(config->i2c.bus)) {
-		LOG_ERR("I2C bus device not ready");
+	if (!i2c_is_ready_dt(&cfg->i2c)) {
+		LOG_ERR("I2C device not ready");
 		return -ENODEV;
 	}
 
-	/* Read WHO_AM_I register */
-	ret = sths34pf80_reg_read(dev, STHS34PF80_WHO_AM_I, &who_am_i);
-	if (ret < 0) {
-		LOG_ERR("Failed to read WHO_AM_I register");
-		return ret;
-	}
-
-	if (who_am_i != STHS34PF80_WHO_AM_I_VAL) {
-		LOG_ERR("Invalid WHO_AM_I value: 0x%02x", who_am_i);
-		return -EINVAL;
-	}
-
-	LOG_INF("Found STHS34PF80 sensor (WHO_AM_I: 0x%02x)", who_am_i);
-
-	/* Log configuration */
-	LOG_INF("Configuration: ODR=%d, TOBJECT_AVG=%d, TAMBIENT_AVG=%d, LPF=%d",
-		config->odr, config->avg_tobject, config->avg_tambient, config->lpf_bandwidth);
-	LOG_INF("Thresholds: PRES=%d, MOT=%d, TAMB_SHOCK=%d",
-		config->presence_threshold, config->motion_threshold, config->tambient_shock_threshold);
-
-	/* Software reset - write to CTRL2 register */
-	ret = sths34pf80_reg_write(dev, STHS34PF80_CTRL2, 0x80);
-	if (ret < 0) {
-		LOG_ERR("Failed to perform software reset");
-		return ret;
-	}
-
-	/* Wait for reset to complete */
+	LOG_INF("I2C device ready, waiting 10ms for sensor startup");
 	k_msleep(10);
 
-	/* Convert configuration parameters to register values */
-	odr_reg = sths34pf80_odr_to_reg(config->odr);
-	if (odr_reg < 0) {
-		LOG_ERR("Invalid ODR value: %d", config->odr);
-		return odr_reg;
+	/* Check device ID using ST API */
+	LOG_INF("Reading WHO_AM_I register");
+	ret = sths34pf80_device_id_get(ctx, &who_am_i);
+	if (ret != 0) {
+		LOG_ERR("Failed to read WHO_AM_I: %d", ret);
+		return -EIO;
 	}
 
-	avg_tobj_reg = sths34pf80_avg_to_reg(config->avg_tobject);
-	if (avg_tobj_reg < 0) {
-		LOG_ERR("Invalid TOBJECT averaging value: %d", config->avg_tobject);
-		return avg_tobj_reg;
+	if (who_am_i != STHS34PF80_ID) {
+		LOG_ERR("Invalid WHO_AM_I: expected 0x%02x, got 0x%02x", 
+			STHS34PF80_ID, who_am_i);
+		return -ENODEV;
 	}
 
-	avg_tamb_reg = sths34pf80_avg_to_reg(config->avg_tambient);
-	if (avg_tamb_reg < 0) {
-		LOG_ERR("Invalid TAMBIENT averaging value: %d", config->avg_tambient);
-		return avg_tamb_reg;
+	LOG_INF("✓ STHS34PF80 WHO_AM_I verified: 0x%02x", who_am_i);
+
+	/* Read some initial states using ST API */
+	sths34pf80_tmos_odr_t initial_odr;
+	ret = sths34pf80_tmos_odr_get(ctx, &initial_odr);
+	if (ret == 0) {
+		LOG_INF("Initial ODR: %d", initial_odr);
+	}
+	
+	sths34pf80_tmos_drdy_status_t initial_drdy;
+	ret = sths34pf80_tmos_drdy_status_get(ctx, &initial_drdy);
+	if (ret == 0) {
+		LOG_INF("Initial DRDY status: %d", initial_drdy.drdy);
 	}
 
-	lpf_reg = sths34pf80_lpf_to_reg(config->lpf_bandwidth);
-	if (lpf_reg < 0) {
-		LOG_ERR("Invalid LPF bandwidth value: %d", config->lpf_bandwidth);
-		return lpf_reg;
+	sths34pf80_tmos_func_status_t initial_func_status;
+	ret = sths34pf80_tmos_func_status_get(ctx, &initial_func_status);
+	if (ret == 0) {
+		LOG_INF("Initial FUNC_STATUS: pres=%d, mot=%d, tamb_shock=%d", 
+			initial_func_status.pres_flag,
+			initial_func_status.mot_flag,
+			initial_func_status.tamb_shock_flag);
 	}
 
-	/* Configure CTRL1 register: ODR + BDU + TAMBIENT averaging */
-	reg_val = odr_reg | STHS34PF80_CTRL1_BDU |
-		  (avg_tamb_reg << STHS34PF80_CTRL1_AVG_T_SHIFT);
-	ret = sths34pf80_reg_write(dev, STHS34PF80_CTRL1, reg_val);
+	LOG_INF("Starting device setup");
+	ret = sths34pf80_setup(dev);
 	if (ret < 0) {
-		LOG_ERR("Failed to configure CTRL1 register");
-		return ret;
-	}
-	LOG_DBG("CTRL1 configured: 0x%02x (ODR=%d, BDU=1, TAMBIENT_AVG=%d)",
-		reg_val, odr_reg, avg_tamb_reg);
-
-	/* Configure CTRL2 register: TOBJECT averaging */
-	reg_val = (avg_tobj_reg << STHS34PF80_CTRL2_AVG_T_SHIFT);
-	ret = sths34pf80_reg_write(dev, STHS34PF80_CTRL2, reg_val);
-	if (ret < 0) {
-		LOG_ERR("Failed to configure CTRL2 register");
-		return ret;
-	}
-	LOG_DBG("CTRL2 configured: 0x%02x (TOBJECT_AVG=%d)", reg_val, avg_tobj_reg);
-
-	/* Configure low-pass filters */
-	ret = sths34pf80_reg_write(dev, STHS34PF80_LPF1, lpf_reg);
-	if (ret < 0) {
-		LOG_ERR("Failed to configure LPF1 register");
+		LOG_ERR("Failed to setup device: %d", ret);
 		return ret;
 	}
 
-	ret = sths34pf80_reg_write(dev, STHS34PF80_LPF2, lpf_reg);
-	if (ret < 0) {
-		LOG_ERR("Failed to configure LPF2 register");
-		return ret;
+	/* Post-setup diagnostic checks */
+	LOG_INF("=== Post-Setup Diagnostic ===");
+	sths34pf80_tmos_drdy_status_t final_drdy;
+	ret = sths34pf80_tmos_drdy_status_get(ctx, &final_drdy);
+	if (ret == 0) {
+		LOG_INF("Final DRDY status: %d", final_drdy.drdy);
 	}
 
-	/* Configure thresholds and hysteresis */
-	ret = sths34pf80_func_write(dev, STHS34PF80_PRESENCE_THS_L,
-				   config->presence_threshold & 0xFF);
-	if (ret < 0) {
-		LOG_ERR("Failed to set presence threshold LSB");
-		return ret;
+	sths34pf80_tmos_func_status_t final_func_status;
+	ret = sths34pf80_tmos_func_status_get(ctx, &final_func_status);
+	if (ret == 0) {
+		LOG_INF("Final FUNC_STATUS: pres=%d, mot=%d, tamb_shock=%d", 
+			final_func_status.pres_flag,
+			final_func_status.mot_flag,
+			final_func_status.tamb_shock_flag);
 	}
 
-	ret = sths34pf80_func_write(dev, STHS34PF80_PRESENCE_THS_H,
-				   (config->presence_threshold >> 8) & 0xFF);
-	if (ret < 0) {
-		LOG_ERR("Failed to set presence threshold MSB");
-		return ret;
-	}
-
-	ret = sths34pf80_func_write(dev, STHS34PF80_MOTION_THS_L,
-				   config->motion_threshold & 0xFF);
-	if (ret < 0) {
-		LOG_ERR("Failed to set motion threshold LSB");
-		return ret;
-	}
-
-	ret = sths34pf80_func_write(dev, STHS34PF80_MOTION_THS_H,
-				   (config->motion_threshold >> 8) & 0xFF);
-	if (ret < 0) {
-		LOG_ERR("Failed to set motion threshold MSB");
-		return ret;
-	}
-
-	ret = sths34pf80_func_write(dev, STHS34PF80_HYST_PRESENCE,
-				   config->presence_hysteresis);
-	if (ret < 0) {
-		LOG_ERR("Failed to set presence hysteresis");
-		return ret;
-	}
-
-	ret = sths34pf80_func_write(dev, STHS34PF80_HYST_MOTION,
-				   config->motion_hysteresis);
-	if (ret < 0) {
-		LOG_ERR("Failed to set motion hysteresis");
-		return ret;
-	}
-
-	ret = sths34pf80_func_write(dev, STHS34PF80_TAMB_SHOCK_THS_L,
-				   config->tambient_shock_threshold & 0xFF);
-	if (ret < 0) {
-		LOG_ERR("Failed to set ambient shock threshold LSB");
-		return ret;
-	}
-
-	ret = sths34pf80_func_write(dev, STHS34PF80_TAMB_SHOCK_THS_H,
-				   (config->tambient_shock_threshold >> 8) & 0xFF);
-	if (ret < 0) {
-		LOG_ERR("Failed to set ambient shock threshold MSB");
-		return ret;
-	}
-
-#ifdef CONFIG_STHS34PF80_TRIGGER
-	ret = sths34pf80_trigger_init(dev);
-	if (ret < 0) {
-		LOG_ERR("Failed to initialize triggers");
-		return ret;
-	}
-#endif
-
-	LOG_INF("STHS34PF80 sensor initialized successfully");
+	LOG_INF("=== STHS34PF80 Initialization Complete ===");
 	return 0;
 }
 
 static DEVICE_API(sensor, sths34pf80_driver_api) = {
-	.sample_fetch = sths34pf80_sample_fetch,
-	.channel_get = sths34pf80_channel_get,
-	.attr_set = sths34pf80_attr_set,
-#ifdef CONFIG_STHS34PF80_TRIGGER
-	.trigger_set = sths34pf80_trigger_set,
-#endif
+	.sample_fetch = &sths34pf80_sample_fetch,
+	.channel_get = &sths34pf80_channel_get,
 };
 
-/* Macro to get DT property with fallback */
-#define STHS34PF80_DT_GET_PROP(node_id, prop, default_val) \
-	COND_CODE_1(DT_NODE_HAS_PROP(node_id, prop), \
-		    (DT_PROP(node_id, prop)), (default_val))
+#define STHS34PF80_CONFIG_COMMON(inst)					\
+	.i2c = I2C_DT_SPEC_INST_GET(inst),				\
+	.odr = DT_INST_PROP_OR(inst, odr, STHS34PF80_DEFAULT_ODR),	\
+	.avg_tobject = DT_INST_PROP_OR(inst, avg_tobject, 		\
+				       STHS34PF80_DEFAULT_AVG_TMOS),	\
+	.avg_tambient = DT_INST_PROP_OR(inst, avg_tambient,		\
+					STHS34PF80_DEFAULT_AVG_T),	\
+	.gain = STHS34PF80_DEFAULT_GAIN,				\
+	.presence_threshold = DT_INST_PROP_OR(inst, presence_threshold,	\
+					      STHS34PF80_DEFAULT_PRESENCE_THS), \
+	.presence_hysteresis = DT_INST_PROP_OR(inst, presence_hysteresis, \
+					       STHS34PF80_DEFAULT_PRESENCE_HYST), \
+	.motion_threshold = DT_INST_PROP_OR(inst, motion_threshold, 	\
+					    STHS34PF80_DEFAULT_MOTION_THS), \
+	.motion_hysteresis = DT_INST_PROP_OR(inst, motion_hysteresis, 	\
+					     STHS34PF80_DEFAULT_MOTION_HYST)
 
-#define STHS34PF80_INIT(inst)							\
-	static struct sths34pf80_data sths34pf80_data_##inst;			\
-										\
-	static const struct sths34pf80_config sths34pf80_config_##inst = {	\
-		.i2c = I2C_DT_SPEC_INST_GET(inst),				\
-		IF_ENABLED(CONFIG_STHS34PF80_TRIGGER,				\
-			(.int_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, int_gpios, {0}),)) \
-		.odr = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), odr, 6),	\
-		.avg_tobject = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), avg_tobject, 8), \
-		.avg_tambient = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), avg_tambient, 8), \
-		.lpf_bandwidth = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), lpf_bandwidth, 9), \
-		.presence_threshold = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), presence_threshold, 200), \
-		.motion_threshold = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), motion_threshold, 200), \
-		.presence_hysteresis = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), presence_hysteresis, 32), \
-		.motion_hysteresis = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), motion_hysteresis, 32), \
-		.tambient_shock_threshold = STHS34PF80_DT_GET_PROP(DT_DRV_INST(inst), tambient_shock_threshold, 10), \
-	};									\
-										\
-	IF_ENABLED(CONFIG_PM_DEVICE, (PM_DEVICE_DT_INST_DEFINE(inst, sths34pf80_pm_action);)) \
-										\
-	SENSOR_DEVICE_DT_INST_DEFINE(inst, sths34pf80_init,			\
-				     COND_CODE_1(CONFIG_PM_DEVICE,		\
-						 (PM_DEVICE_DT_INST_GET(inst)),	\
-						 (NULL)),			\
-				     &sths34pf80_data_##inst,			\
-				     &sths34pf80_config_##inst,			\
-				     POST_KERNEL,				\
-				     CONFIG_SENSOR_INIT_PRIORITY,		\
-				     &sths34pf80_driver_api);
+#define STHS34PF80_DEFINE(inst)						\
+	static struct sths34pf80_data sths34pf80_data_##inst;		\
+									\
+	static const struct sths34pf80_config sths34pf80_config_##inst = { \
+		STHS34PF80_CONFIG_COMMON(inst)				\
+	};								\
+									\
+	SENSOR_DEVICE_DT_INST_DEFINE(inst, sths34pf80_init, NULL,	\
+				      &sths34pf80_data_##inst,		\
+				      &sths34pf80_config_##inst,	\
+				      POST_KERNEL,			\
+				      CONFIG_SENSOR_INIT_PRIORITY,	\
+				      &sths34pf80_driver_api);
 
-DT_INST_FOREACH_STATUS_OKAY(STHS34PF80_INIT)
+DT_INST_FOREACH_STATUS_OKAY(STHS34PF80_DEFINE)

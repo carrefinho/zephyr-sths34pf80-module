@@ -3,7 +3,7 @@
 
 description: |
   ST STHS34PF80 IR temperature sensor with presence and motion detection
-  
+
   When setting the odr, avg-tobject, avg-tambient, or lpf-bandwidth properties
   in a .dts or .dtsi file you may include sths34pf80.h and use the macros defined there.
 
@@ -23,136 +23,47 @@ compatible: "st,sths34pf80"
 include: [sensor-device.yaml, i2c-device.yaml]
 
 properties:
-  int-gpios:
-    type: phandle-array
-    required: false
-    description: |
-      Optional interrupt GPIO pin. When specified, enables interrupt-driven
-      operation for data ready, presence, and motion detection events.
-      When not specified, sensor operates in polling mode only.
-
   odr:
     type: int
-    required: false
-    default: 6
+    default: 3
     description: |
-      Output data rate configuration. Default is 6 (15 Hz).
-      Use STHS34PF80_DT_ODR_* macros from dt-bindings/sensor/sths34pf80.h
-
-      - STHS34PF80_DT_ODR_0_25_HZ (0)  - 0.25 Hz
-      - STHS34PF80_DT_ODR_0_5_HZ (1)   - 0.5 Hz
-      - STHS34PF80_DT_ODR_1_HZ (2)     - 1 Hz
-      - STHS34PF80_DT_ODR_2_HZ (3)     - 2 Hz
-      - STHS34PF80_DT_ODR_4_HZ (4)     - 4 Hz
-      - STHS34PF80_DT_ODR_8_HZ (5)     - 8 Hz
-      - STHS34PF80_DT_ODR_15_HZ (6)    - 15 Hz (default)
-      - STHS34PF80_DT_ODR_30_HZ (7)    - 30 Hz
-    enum:
-      - 0
-      - 1
-      - 2
-      - 3
-      - 4
-      - 5
-      - 6
-      - 7
+      Output data rate (ODR) setting. Use STHS34PF80_DT_ODR_* macros from 
+      zephyr/dt-bindings/sensor/sths34pf80.h. Default is STHS34PF80_DT_ODR_1_HZ (conservative setting).
 
   avg-tobject:
-    type: int
-    required: false
-    default: 8
+    type: int  
+    default: 32
     description: |
-      Object temperature averaging configuration (TOBJECT_AVG).
-      Use STHS34PF80_DT_AVG_* macros from dt-bindings/sensor/sths34pf80.h
-
-      - STHS34PF80_DT_AVG_8 (8)     - 8 samples (default)
-      - STHS34PF80_DT_AVG_32 (32)   - 32 samples
-      - STHS34PF80_DT_AVG_128 (128) - 128 samples
-      - STHS34PF80_DT_AVG_512 (512) - 512 samples
-    enum:
-      - 8
-      - 32
-      - 128
-      - 512
+      Number of samples to average for object temperature. Use STHS34PF80_DT_AVG_* 
+      macros from zephyr/dt-bindings/sensor/sths34pf80.h. Default is STHS34PF80_DT_AVG_32.
 
   avg-tambient:
     type: int
-    required: false
-    default: 8  
+    default: 8
     description: |
-      Ambient temperature averaging configuration (TAMBIENT_AVG).
-      Use STHS34PF80_DT_AVG_* macros from dt-bindings/sensor/sths34pf80.h
-
-      - STHS34PF80_DT_AVG_8 (8)     - 8 samples (default)
-      - STHS34PF80_DT_AVG_32 (32)   - 32 samples  
-      - STHS34PF80_DT_AVG_128 (128) - 128 samples
-      - STHS34PF80_DT_AVG_512 (512) - 512 samples
-    enum:
-      - 8
-      - 32
-      - 128
-      - 512
-
-  lpf-bandwidth:
-    type: int
-    required: false
-    default: 9
-    description: |
-      Low-pass filter bandwidth configuration as ODR divisor.
-      Use STHS34PF80_DT_LPF_ODR_DIV_* macros from dt-bindings/sensor/sths34pf80.h
-
-      - STHS34PF80_DT_LPF_ODR_DIV_9 (9)     - ODR/9 (default)
-      - STHS34PF80_DT_LPF_ODR_DIV_20 (20)   - ODR/20
-      - STHS34PF80_DT_LPF_ODR_DIV_50 (50)   - ODR/50
-      - STHS34PF80_DT_LPF_ODR_DIV_100 (100) - ODR/100
-      - STHS34PF80_DT_LPF_ODR_DIV_200 (200) - ODR/200
-      - STHS34PF80_DT_LPF_ODR_DIV_400 (400) - ODR/400
-      - STHS34PF80_DT_LPF_ODR_DIV_800 (800) - ODR/800
-    enum:
-      - 9
-      - 20
-      - 50
-      - 100
-      - 200
-      - 400
-      - 800
+      Number of samples to average for ambient temperature. Use STHS34PF80_DT_AVG_* 
+      macros from zephyr/dt-bindings/sensor/sths34pf80.h. Default is STHS34PF80_DT_AVG_8.
 
   presence-threshold:
     type: int
-    required: false
     default: 200
     description: |
-      Presence detection threshold (15-bit value, 0-32767).
-      Higher values make presence detection less sensitive.
+      Presence detection threshold value.
+      
+  presence-hysteresis:
+    type: int
+    default: 32
+    description: |
+      Presence detection hysteresis value.
 
   motion-threshold:
     type: int
-    required: false
     default: 200
     description: |
-      Motion detection threshold (15-bit value, 0-32767).
-      Higher values make motion detection less sensitive.
-
-  presence-hysteresis:
-    type: int
-    required: false
-    default: 32
-    description: |
-      Presence detection hysteresis (8-bit value, 0-255).
-      Prevents oscillation around the threshold.
-
+      Motion detection threshold value.
+      
   motion-hysteresis:
     type: int
-    required: false
     default: 32
     description: |
-      Motion detection hysteresis (8-bit value, 0-255).
-      Prevents oscillation around the threshold.
-
-  tambient-shock-threshold:
-    type: int
-    required: false
-    default: 10
-    description: |
-      Ambient temperature shock detection threshold (15-bit value, 0-32767).
-      Used to detect rapid ambient temperature changes.
+      Motion detection hysteresis value.

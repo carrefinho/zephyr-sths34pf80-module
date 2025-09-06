@@ -4,4 +4,4 @@
 zephyr_library()
 
 zephyr_library_sources_ifdef(CONFIG_STHS34PF80 sths34pf80.c)
-zephyr_library_sources_ifdef(CONFIG_STHS34PF80_TRIGGER sths34pf80_trigger.c)
+zephyr_library_sources_ifdef(CONFIG_STHS34PF80 sths34pf80_reg.c)

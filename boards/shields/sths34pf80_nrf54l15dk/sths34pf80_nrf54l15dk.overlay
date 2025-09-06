@@ -28,11 +28,8 @@
 		odr = <STHS34PF80_DT_ODR_15_HZ>;
 		avg-tobject = <STHS34PF80_DT_AVG_32>;
 		avg-tambient = <STHS34PF80_DT_AVG_8>;
-		lpf-bandwidth = <STHS34PF80_DT_LPF_ODR_DIV_50>;
 		presence-threshold = <200>;
-		motion-threshold = <200>;
 		presence-hysteresis = <32>;
-		motion-hysteresis = <32>;
 
 		status = "okay";
 	};
