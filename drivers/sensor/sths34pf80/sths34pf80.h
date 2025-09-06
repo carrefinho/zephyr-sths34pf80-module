@@ -34,15 +34,8 @@ enum sths34pf80_channel {
 /* Gain constants */
 #define STHS34PF80_GAIN_WIDE		1
 
-/* Default configuration values using ST API constants */
-#define STHS34PF80_DEFAULT_ODR		STHS34PF80_ODR_1_HZ  /* 1Hz conservative setting */
-#define STHS34PF80_DEFAULT_AVG_TMOS	32
-#define STHS34PF80_DEFAULT_AVG_T	8
+/* Internal constants not exposed to device tree */
 #define STHS34PF80_DEFAULT_GAIN		STHS34PF80_GAIN_DEFAULT_MODE
-#define STHS34PF80_DEFAULT_PRESENCE_THS	200
-#define STHS34PF80_DEFAULT_PRESENCE_HYST 32
-#define STHS34PF80_DEFAULT_MOTION_THS	200
-#define STHS34PF80_DEFAULT_MOTION_HYST	32
 
 struct sths34pf80_config {
 	stmdev_ctx_t ctx;
@@ -56,6 +49,15 @@ struct sths34pf80_config {
 	uint16_t motion_threshold;
 	uint8_t motion_hysteresis;
 };
+
+/* STMEMSC-like macro for compile-time context initialization */
+#define STHS34PF80_CTX_I2C(i2c_spec_ptr) \
+	.ctx = { \
+		.read_reg = (stmdev_read_ptr)sths34pf80_i2c_read, \
+		.write_reg = (stmdev_write_ptr)sths34pf80_i2c_write, \
+		.mdelay = (stmdev_mdelay_ptr)sths34pf80_delay_ms, \
+		.handle = (void *)i2c_spec_ptr \
+	}
 
 struct sths34pf80_data {
 	int16_t ambient_temp;

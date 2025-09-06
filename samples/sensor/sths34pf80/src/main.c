@@ -7,18 +7,49 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/sensor/sths34pf80.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/logging/log.h>
-#include <stdio.h>
+#include <zephyr/dt-bindings/sensor/sths34pf80.h>
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
-#define STHS34PF80_NODE DT_NODELABEL(sths34pf80)
+#define STHS34PF80_NODE DT_NODELABEL(sths34pf80_sensor)
 
 #if DT_NODE_EXISTS(STHS34PF80_NODE)
 static const struct device *const sths34pf80_dev = DEVICE_DT_GET(STHS34PF80_NODE);
 #else
 #error "STHS34PF80 device node not found in device tree"
 #endif
+
+/* LED definitions - using led0 for presence, led1 for motion */
+static const struct gpio_dt_spec presence_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+static const struct gpio_dt_spec motion_led = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
+
+/* Get ODR from device tree and calculate polling interval */
+#define SENSOR_ODR DT_PROP(STHS34PF80_NODE, odr)
+
+/* Convert ODR enum to actual frequency in Hz */
+static float odr_to_frequency(uint8_t odr) {
+	switch (odr) {
+	case STHS34PF80_DT_ODR_0_25_HZ: return 0.25f;
+	case STHS34PF80_DT_ODR_0_5_HZ:  return 0.5f;
+	case STHS34PF80_DT_ODR_1_HZ:    return 1.0f;
+	case STHS34PF80_DT_ODR_2_HZ:    return 2.0f;
+	case STHS34PF80_DT_ODR_4_HZ:    return 4.0f;
+	case STHS34PF80_DT_ODR_8_HZ:    return 8.0f;
+	case STHS34PF80_DT_ODR_15_HZ:   return 15.0f;
+	case STHS34PF80_DT_ODR_30_HZ:   return 30.0f;
+	default:                        return 1.0f;  /* fallback */
+	}
+}
+
+/* Calculate polling interval: 2x the ODR period (half the ODR frequency) */
+static uint32_t get_polling_interval_ms(void) {
+	float odr_freq = odr_to_frequency(SENSOR_ODR);
+	float polling_freq = odr_freq / 2.0f;  /* Half the ODR frequency */
+	uint32_t interval_ms = (uint32_t)(1000.0f / polling_freq);
+	return interval_ms;
+}
 
 static void print_sensor_value(const char *name, struct sensor_value *val)
 {
@@ -28,65 +59,6 @@ static void print_sensor_value(const char *name, struct sensor_value *val)
 		LOG_INF("%s: %d.%06d", name, val->val1, -val->val2);
 	}
 }
-
-#ifdef CONFIG_STHS34PF80_TRIGGER
-static volatile bool trigger_fired = false;
-
-static void sths34pf80_trigger_handler(const struct device *dev,
-				       const struct sensor_trigger *trigger)
-{
-	trigger_fired = true;
-	
-	switch (trigger->type) {
-	case SENSOR_TRIG_DATA_READY:
-		LOG_INF("Data ready interrupt");
-		break;
-	case SENSOR_TRIG_THRESHOLD:
-		if (trigger->chan == SENSOR_CHAN_PROX) {
-			LOG_INF("Presence detection interrupt");
-		} else if (trigger->chan == STHS34PF80_CHAN_MOTION) {
-			LOG_INF("Motion detection interrupt");
-		}
-		break;
-	}
-}
-
-static int setup_triggers(const struct device *dev)
-{
-	int ret;
-	struct sensor_trigger trig;
-
-	/* Setup data ready trigger */
-	trig.type = SENSOR_TRIG_DATA_READY;
-	trig.chan = SENSOR_CHAN_ALL;
-	ret = sensor_trigger_set(dev, &trig, sths34pf80_trigger_handler);
-	if (ret < 0) {
-		LOG_ERR("Failed to set data ready trigger");
-		return ret;
-	}
-
-	/* Setup presence detection trigger */
-	trig.type = SENSOR_TRIG_THRESHOLD;
-	trig.chan = SENSOR_CHAN_PROX;
-	ret = sensor_trigger_set(dev, &trig, sths34pf80_trigger_handler);
-	if (ret < 0) {
-		LOG_ERR("Failed to set presence trigger");
-		return ret;
-	}
-
-	/* Setup motion detection trigger */
-	trig.type = SENSOR_TRIG_THRESHOLD;
-	trig.chan = STHS34PF80_CHAN_MOTION;
-	ret = sensor_trigger_set(dev, &trig, sths34pf80_trigger_handler);
-	if (ret < 0) {
-		LOG_ERR("Failed to set motion trigger");
-		return ret;
-	}
-
-	LOG_INF("Triggers configured successfully");
-	return 0;
-}
-#endif
 
 static void read_and_display_sensors(const struct device *dev)
 {
@@ -122,6 +94,8 @@ static void read_and_display_sensors(const struct device *dev)
 		LOG_ERR("Failed to read presence: %d", ret);
 	} else {
 		LOG_INF("Presence Detected: %s", presence.val1 ? "YES" : "NO");
+		/* Control presence LED */
+		gpio_pin_set_dt(&presence_led, presence.val1 ? 1 : 0);
 	}
 
 	/* Read motion detection */
@@ -130,113 +104,65 @@ static void read_and_display_sensors(const struct device *dev)
 		LOG_ERR("Failed to read motion: %d", ret);
 	} else {
 		LOG_INF("Motion Detected: %s", motion.val1 ? "YES" : "NO");
+		/* Control motion LED */
+		gpio_pin_set_dt(&motion_led, motion.val1 ? 1 : 0);
 	}
 
 	LOG_INF("---");
 }
 
-static int configure_sensor(const struct device *dev)
-{
-	struct sensor_value val;
-	int ret;
-
-	/* Set output data rate to 4 Hz */
-	val.val1 = 4;
-	val.val2 = 0;
-	ret = sensor_attr_set(dev, SENSOR_CHAN_ALL, SENSOR_ATTR_SAMPLING_FREQUENCY, &val);
-	if (ret < 0) {
-		LOG_WRN("Failed to set ODR: %d", ret);
-	} else {
-		LOG_INF("Set ODR to 4 Hz");
-	}
-
-	/* Set presence detection threshold */
-	val.val1 = 150;
-	val.val2 = 0;
-	ret = sensor_attr_set(dev, SENSOR_CHAN_PROX, SENSOR_ATTR_UPPER_THRESH, &val);
-	if (ret < 0) {
-		LOG_WRN("Failed to set presence threshold: %d", ret);
-	} else {
-		LOG_INF("Set presence threshold to 150");
-	}
-
-	/* Set motion detection threshold */
-	val.val1 = 150;
-	val.val2 = 0;
-	ret = sensor_attr_set(dev, STHS34PF80_CHAN_MOTION, SENSOR_ATTR_UPPER_THRESH, &val);
-	if (ret < 0) {
-		LOG_WRN("Failed to set motion threshold: %d", ret);
-	} else {
-		LOG_INF("Set motion threshold to 150");
-	}
-
-	/* Set presence hysteresis */
-	val.val1 = 16;
-	val.val2 = 0;
-	ret = sensor_attr_set(dev, SENSOR_CHAN_PROX, SENSOR_ATTR_HYSTERESIS, &val);
-	if (ret < 0) {
-		LOG_WRN("Failed to set presence hysteresis: %d", ret);
-	} else {
-		LOG_INF("Set presence hysteresis to 16");
-	}
-
-	/* Set motion hysteresis */
-	val.val1 = 16;
-	val.val2 = 0;
-	ret = sensor_attr_set(dev, STHS34PF80_CHAN_MOTION, SENSOR_ATTR_HYSTERESIS, &val);
-	if (ret < 0) {
-		LOG_WRN("Failed to set motion hysteresis: %d", ret);
-	} else {
-		LOG_INF("Set motion hysteresis to 16");
-	}
-
-	return 0;
-}
-
 int main(void)
 {
-	int ret;
+	LOG_INF("STHS34PF80 Simple Polling Sample with LED indicators");
+	LOG_INF("==================================================");
 
-	LOG_INF("STHS34PF80 IR Temperature Sensor Sample");
-	LOG_INF("=========================================");
-
+	/* Check sensor device */
 	if (!device_is_ready(sths34pf80_dev)) {
 		LOG_ERR("STHS34PF80 device not ready");
 		return -1;
 	}
 
+	/* Initialize LEDs */
+	if (!gpio_is_ready_dt(&presence_led)) {
+		LOG_ERR("Presence LED GPIO device not ready");
+		return -1;
+	}
+	
+	if (!gpio_is_ready_dt(&motion_led)) {
+		LOG_ERR("Motion LED GPIO device not ready");
+		return -1;
+	}
+
+	/* Configure LED pins as outputs and turn off initially */
+	int ret = gpio_pin_configure_dt(&presence_led, GPIO_OUTPUT_INACTIVE);
+	if (ret < 0) {
+		LOG_ERR("Failed to configure presence LED: %d", ret);
+		return -1;
+	}
+
+	ret = gpio_pin_configure_dt(&motion_led, GPIO_OUTPUT_INACTIVE);
+	if (ret < 0) {
+		LOG_ERR("Failed to configure motion LED: %d", ret);
+		return -1;
+	}
+
+	uint32_t polling_interval_ms = get_polling_interval_ms();
+	float odr_freq = odr_to_frequency(SENSOR_ODR);
+	float polling_freq = odr_freq / 2.0f;
+
 	LOG_INF("STHS34PF80 device found and ready");
-
-	/* Configure sensor parameters */
-	ret = configure_sensor(sths34pf80_dev);
-	if (ret < 0) {
-		LOG_ERR("Failed to configure sensor");
-		return ret;
-	}
-
-#ifdef CONFIG_STHS34PF80_TRIGGER
-	/* Setup interrupt triggers if available */
-	ret = setup_triggers(sths34pf80_dev);
-	if (ret < 0) {
-		LOG_WRN("Failed to setup triggers, continuing in polling mode");
-	}
-#endif
-
+	LOG_INF("LEDs initialized: LED0=presence, LED1=motion");
+	LOG_INF("Using device tree configuration defaults");
+	LOG_INF("Sensor ODR: %.2f Hz, Polling rate: %.2f Hz (every %u ms)", 
+		(double)odr_freq, (double)polling_freq, polling_interval_ms);
 	LOG_INF("Starting sensor readings...");
-	LOG_INF("Move your hand in front of the sensor to test presence/motion detection");
+	LOG_INF("Move your hand in front of the sensor to test detection");
 
 	while (1) {
-#ifdef CONFIG_STHS34PF80_TRIGGER
-		if (trigger_fired) {
-			trigger_fired = false;
-			LOG_INF("=== Interrupt Triggered ===");
-		}
-#endif
-
 		read_and_display_sensors(sths34pf80_dev);
 		
-		/* Sleep for 2 seconds between readings */
-		k_sleep(K_SECONDS(2));
+		/* Sleep for calculated interval based on ODR */
+		k_sleep(K_MSEC(polling_interval_ms));
 	}
 
 	return 0;

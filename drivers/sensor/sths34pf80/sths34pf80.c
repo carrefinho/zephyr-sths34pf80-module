@@ -24,18 +24,16 @@ LOG_MODULE_REGISTER(STHS34PF80, CONFIG_SENSOR_LOG_LEVEL);
 /* I2C wrapper functions for ST API */
 static int32_t sths34pf80_i2c_read(void *handle, uint8_t reg, uint8_t *data, uint16_t len)
 {
-	const struct device *dev = (const struct device *)handle;
-	const struct sths34pf80_config *cfg = dev->config;
-	
-	return i2c_burst_read_dt(&cfg->i2c, reg, data, len);
+	const struct i2c_dt_spec *i2c_spec = (const struct i2c_dt_spec *)handle;
+
+	return i2c_burst_read_dt(i2c_spec, reg, data, len);
 }
 
 static int32_t sths34pf80_i2c_write(void *handle, uint8_t reg, const uint8_t *data, uint16_t len)
 {
-	const struct device *dev = (const struct device *)handle;
-	const struct sths34pf80_config *cfg = dev->config;
-	
-	return i2c_burst_write_dt(&cfg->i2c, reg, data, len);
+	const struct i2c_dt_spec *i2c_spec = (const struct i2c_dt_spec *)handle;
+
+	return i2c_burst_write_dt(i2c_spec, reg, data, len);
 }
 
 static void sths34pf80_delay_ms(uint32_t ms)
@@ -43,17 +41,6 @@ static void sths34pf80_delay_ms(uint32_t ms)
 	k_msleep(ms);
 }
 
-/* Initialize ST API context with I2C functions */
-static void sths34pf80_init_ctx(const struct device *dev)
-{
-	const struct sths34pf80_config *cfg = dev->config;
-	stmdev_ctx_t *ctx = (stmdev_ctx_t *)&cfg->ctx;
-	
-	ctx->write_reg = sths34pf80_i2c_write;
-	ctx->read_reg = sths34pf80_i2c_read;
-	ctx->mdelay = sths34pf80_delay_ms;
-	ctx->handle = (void *)dev;
-}
 
 
 
@@ -118,10 +105,10 @@ static int sths34pf80_sample_fetch(const struct device *dev, enum sensor_channel
 
 	data->presence_detected = func_status.pres_flag;
 	data->motion_detected = func_status.mot_flag;
-	
-	LOG_DBG("Sample fetch: ambient=%d, object=%d, presence=%d, motion=%d", 
+
+	LOG_DBG("Sample fetch: ambient=%d, object=%d, presence=%d, motion=%d",
 		data->ambient_temp, data->object_temp, data->presence, data->motion);
-	LOG_DBG("Detection flags: presence=%s, motion=%s", 
+	LOG_DBG("Detection flags: presence=%s, motion=%s",
 		data->presence_detected ? "yes" : "no",
 		data->motion_detected ? "yes" : "no");
 
@@ -220,7 +207,7 @@ static int sths34pf80_config_algo(const struct device *dev)
 	sths34pf80_tmos_odr_t saved_odr;
 	int ret;
 
-	LOG_INF("Configuring algorithm with presence_threshold=%d, motion_threshold=%d", 
+	LOG_INF("Configuring algorithm with presence_threshold=%d, motion_threshold=%d",
 		cfg->presence_threshold, cfg->motion_threshold);
 
 	/* Power down before configuring embedded functions */
@@ -260,6 +247,13 @@ static int sths34pf80_config_algo(const struct device *dev)
 	ret = sths34pf80_int_or_pulsed_set(ctx, 1);
 	if (ret != 0) {
 		LOG_ERR("Failed to set pulsed mode: %d", ret);
+		goto restore_power;
+	}
+
+	/* Reset algorithm to ensure proper initialization (critical for presence detection) */
+	ret = sths34pf80_algo_reset(ctx);
+	if (ret != 0) {
+		LOG_ERR("Failed to reset algorithm during config: %d", ret);
 		goto restore_power;
 	}
 
@@ -349,10 +343,10 @@ static int sths34pf80_setup(const struct device *dev)
 	/* Configure averaging using ST API */
 	sths34pf80_avg_tambient_num_t avg_tamb = sths34pf80_avg_tambient_to_st(cfg->avg_tambient);
 	sths34pf80_avg_tobject_num_t avg_tobj = sths34pf80_avg_tobject_to_st(cfg->avg_tobject);
-	
+
 	LOG_INF("Setting averaging: tambient=%d, tobject=%d",
 		cfg->avg_tambient, cfg->avg_tobject);
-		
+
 	ret = sths34pf80_avg_tambient_num_set(ctx, avg_tamb);
 	if (ret != 0) {
 		LOG_ERR("Failed to set ambient temperature averaging: %d", ret);
@@ -366,7 +360,7 @@ static int sths34pf80_setup(const struct device *dev)
 	}
 
 	/* Configure gain using ST API */
-	sths34pf80_gain_mode_t gain_mode = (cfg->gain == STHS34PF80_GAIN_WIDE) ? 
+	sths34pf80_gain_mode_t gain_mode = (cfg->gain == STHS34PF80_GAIN_WIDE) ?
 		STHS34PF80_GAIN_WIDE_MODE : STHS34PF80_GAIN_DEFAULT_MODE;
 	LOG_INF("Setting gain mode: 0x%02x", gain_mode);
 	ret = sths34pf80_gain_mode_set(ctx, gain_mode);
@@ -423,12 +417,9 @@ static int sths34pf80_init(const struct device *dev)
 	int ret;
 
 	LOG_INF("=== STHS34PF80 Initialization Starting ===");
-	
-	/* Initialize ST API context with I2C functions */
-	sths34pf80_init_ctx(dev);
-	
+
 	LOG_INF("I2C bus: %s, address: 0x%02x", cfg->i2c.bus->name, cfg->i2c.addr);
-	LOG_INF("Config: odr=%d, avg_tobject=%d, avg_tambient=%d", 
+	LOG_INF("Config: odr=%d, avg_tobject=%d, avg_tambient=%d",
 		cfg->odr, cfg->avg_tobject, cfg->avg_tambient);
 	LOG_INF("Config: presence_threshold=%d, motion_threshold=%d",
 		cfg->presence_threshold, cfg->motion_threshold);
@@ -450,7 +441,7 @@ static int sths34pf80_init(const struct device *dev)
 	}
 
 	if (who_am_i != STHS34PF80_ID) {
-		LOG_ERR("Invalid WHO_AM_I: expected 0x%02x, got 0x%02x", 
+		LOG_ERR("Invalid WHO_AM_I: expected 0x%02x, got 0x%02x",
 			STHS34PF80_ID, who_am_i);
 		return -ENODEV;
 	}
@@ -463,7 +454,7 @@ static int sths34pf80_init(const struct device *dev)
 	if (ret == 0) {
 		LOG_INF("Initial ODR: %d", initial_odr);
 	}
-	
+
 	sths34pf80_tmos_drdy_status_t initial_drdy;
 	ret = sths34pf80_tmos_drdy_status_get(ctx, &initial_drdy);
 	if (ret == 0) {
@@ -473,7 +464,7 @@ static int sths34pf80_init(const struct device *dev)
 	sths34pf80_tmos_func_status_t initial_func_status;
 	ret = sths34pf80_tmos_func_status_get(ctx, &initial_func_status);
 	if (ret == 0) {
-		LOG_INF("Initial FUNC_STATUS: pres=%d, mot=%d, tamb_shock=%d", 
+		LOG_INF("Initial FUNC_STATUS: pres=%d, mot=%d, tamb_shock=%d",
 			initial_func_status.pres_flag,
 			initial_func_status.mot_flag,
 			initial_func_status.tamb_shock_flag);
@@ -497,7 +488,7 @@ static int sths34pf80_init(const struct device *dev)
 	sths34pf80_tmos_func_status_t final_func_status;
 	ret = sths34pf80_tmos_func_status_get(ctx, &final_func_status);
 	if (ret == 0) {
-		LOG_INF("Final FUNC_STATUS: pres=%d, mot=%d, tamb_shock=%d", 
+		LOG_INF("Final FUNC_STATUS: pres=%d, mot=%d, tamb_shock=%d",
 			final_func_status.pres_flag,
 			final_func_status.mot_flag,
 			final_func_status.tamb_shock_flag);
@@ -513,21 +504,16 @@ static DEVICE_API(sensor, sths34pf80_driver_api) = {
 };
 
 #define STHS34PF80_CONFIG_COMMON(inst)					\
+	STHS34PF80_CTX_I2C(&sths34pf80_config_##inst.i2c),		\
 	.i2c = I2C_DT_SPEC_INST_GET(inst),				\
-	.odr = DT_INST_PROP_OR(inst, odr, STHS34PF80_DEFAULT_ODR),	\
-	.avg_tobject = DT_INST_PROP_OR(inst, avg_tobject, 		\
-				       STHS34PF80_DEFAULT_AVG_TMOS),	\
-	.avg_tambient = DT_INST_PROP_OR(inst, avg_tambient,		\
-					STHS34PF80_DEFAULT_AVG_T),	\
+	.odr = DT_INST_PROP(inst, odr),					\
+	.avg_tobject = DT_INST_PROP(inst, avg_tobject),			\
+	.avg_tambient = DT_INST_PROP(inst, avg_tambient),		\
 	.gain = STHS34PF80_DEFAULT_GAIN,				\
-	.presence_threshold = DT_INST_PROP_OR(inst, presence_threshold,	\
-					      STHS34PF80_DEFAULT_PRESENCE_THS), \
-	.presence_hysteresis = DT_INST_PROP_OR(inst, presence_hysteresis, \
-					       STHS34PF80_DEFAULT_PRESENCE_HYST), \
-	.motion_threshold = DT_INST_PROP_OR(inst, motion_threshold, 	\
-					    STHS34PF80_DEFAULT_MOTION_THS), \
-	.motion_hysteresis = DT_INST_PROP_OR(inst, motion_hysteresis, 	\
-					     STHS34PF80_DEFAULT_MOTION_HYST)
+	.presence_threshold = DT_INST_PROP(inst, presence_threshold),	\
+	.presence_hysteresis = DT_INST_PROP(inst, presence_hysteresis),	\
+	.motion_threshold = DT_INST_PROP(inst, motion_threshold),	\
+	.motion_hysteresis = DT_INST_PROP(inst, motion_hysteresis)
 
 #define STHS34PF80_DEFINE(inst)						\
 	static struct sths34pf80_data sths34pf80_data_##inst;		\

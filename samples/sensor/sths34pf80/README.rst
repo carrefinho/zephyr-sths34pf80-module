@@ -1,32 +1,33 @@
 .. _sths34pf80_sample:
 
-STHS34PF80 IR Temperature Sensor Sample
-########################################
+STHS34PF80 Simple Polling Sample
+################################
 
 Overview
 ********
 
-This sample demonstrates how to use the STHS34PF80 IR temperature sensor driver.
+This is a simplified polling sample for the STHS34PF80 IR temperature sensor.
 The STHS34PF80 is an advanced infrared sensor that provides:
 
 * Ambient temperature measurement
-* Object temperature measurement (IR-based)
+* Object temperature measurement (IR-based) 
 * Presence detection (up to 4 meters range)
 * Motion detection
 * Embedded algorithms with configurable thresholds
 
 Features demonstrated:
-* Reading ambient and object temperatures
-* Presence and motion detection
-* Optional interrupt-driven operation
-* Runtime configuration of sensor parameters
+* Simple polling-based sensor reading
+* Reading ambient and object temperatures  
+* Presence and motion detection flags
+* Using device tree configuration defaults
+* Clean logging output for debugging
 
 Requirements
 ************
 
-* A board with I2C support
-* STHS34PF80 sensor connected via I2C
-* Optional: GPIO pin for interrupt support
+* Nordic nrf54l15dk development kit
+* STHS34PF80 sensor shield (sths34pf80_nrf54l15dk)
+* I2C connection via shield connector
 
 Wiring
 ******
@@ -39,43 +40,43 @@ The STHS34PF80 uses I2C communication with a fixed address of 0x5A:
 * SCL: I2C clock line
 * INT: (Optional) Interrupt output to GPIO pin
 
-Building and Running
+Building and Running  
 ********************
 
-Build and flash the sample for your target board:
+This sample is designed to work with the Nordic nrf54l15dk development kit and the sths34pf80_nrf54l15dk shield.
 
-.. zephyr-app-commands::
-   :zephyr-app: samples/sensor/sths34pf80
-   :board: nrf52840dk_nrf52840
-   :goals: build flash
-   :compact:
+Build with external Zephyr instance:
 
-Device Tree Configuration
-*************************
+.. code-block:: console
 
-Add the sensor to your board's device tree overlay:
+   west build -b nrf54l15dk_nrf54l15_cpuapp \
+     /path/to/zephyr-sths34pf80-module/samples/sensor/sths34pf80 \
+     --shield sths34pf80_nrf54l15dk \
+     -- -DEXTRA_ZEPHYR_MODULES="/path/to/zephyr-sths34pf80-module"
 
-.. code-block:: devicetree
+Or using environment variable:
 
-   &i2c0 {
-       status = "okay";
-       
-       sths34pf80: sths34pf80@5a {
-           compatible = "st,sths34pf80";
-           reg = <0x5a>;
-           
-           /* Optional interrupt pin */
-           int-gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
-           
-           /* Configuration parameters */
-           odr = <6>;                       /* 15 Hz */
-           avg-tobject = <32>;             /* Object temp averaging */
-           avg-tambient = <8>;             /* Ambient temp averaging */
-           lpf-bandwidth = <50>;           /* Low-pass filter */
-           presence-threshold = <200>;      /* Presence threshold */
-           motion-threshold = <200>;        /* Motion threshold */
-           presence-hysteresis = <32>;      /* Presence hysteresis */
-           motion-hysteresis = <32>;        /* Motion hysteresis */
+.. code-block:: console
+
+   export EXTRA_ZEPHYR_MODULES="/path/to/zephyr-sths34pf80-module"
+   west build -b nrf54l15dk_nrf54l15_cpuapp \
+     /path/to/zephyr-sths34pf80-module/samples/sensor/sths34pf80 \
+     --shield sths34pf80_nrf54l15dk
+
+Flash to the board:
+
+.. code-block:: console
+
+   west flash
+
+Configuration
+*************
+
+The sample uses device tree configuration defaults (200/50 thresholds, 1Hz ODR).
+All configuration comes from the shield's device tree overlay at:
+``boards/shields/sths34pf80_nrf54l15dk/sths34pf80_nrf54l15dk.overlay``
+
+No runtime configuration is needed - the sample demonstrates simple polling operation.
        };
    };
 

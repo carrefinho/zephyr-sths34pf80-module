@@ -4,8 +4,8 @@
 description: |
   ST STHS34PF80 IR temperature sensor with presence and motion detection
 
-  When setting the odr, avg-tobject, avg-tambient, or lpf-bandwidth properties
-  in a .dts or .dtsi file you may include sths34pf80.h and use the macros defined there.
+  When setting the odr, avg-tobject, avg-tambient properties in a .dts or .dtsi file 
+  you may include sths34pf80.h and use the macros defined there.
 
   Example:
   #include <zephyr/dt-bindings/sensor/sths34pf80.h>
@@ -15,7 +15,10 @@ description: |
     odr = <STHS34PF80_DT_ODR_15_HZ>;
     avg-tobject = <STHS34PF80_DT_AVG_32>;
     avg-tambient = <STHS34PF80_DT_AVG_8>;
-    lpf-bandwidth = <STHS34PF80_DT_LPF_ODR_DIV_50>;
+    presence-threshold = <200>;
+    motion-threshold = <200>;
+    presence-hysteresis = <50>;
+    motion-hysteresis = <50>;
   };
 
 compatible: "st,sths34pf80"
@@ -48,22 +51,22 @@ properties:
     type: int
     default: 200
     description: |
-      Presence detection threshold value.
+      Presence detection threshold value. Default matches SparkFun Arduino library.
       
   presence-hysteresis:
     type: int
-    default: 32
+    default: 50
     description: |
-      Presence detection hysteresis value.
+      Presence detection hysteresis value. Default matches SparkFun Arduino library (0x32).
 
   motion-threshold:
     type: int
     default: 200
     description: |
-      Motion detection threshold value.
+      Motion detection threshold value. Default matches SparkFun Arduino library.
       
   motion-hysteresis:
     type: int
-    default: 32
+    default: 50
     description: |
-      Motion detection hysteresis value.
+      Motion detection hysteresis value. Default matches SparkFun Arduino library (0x32).

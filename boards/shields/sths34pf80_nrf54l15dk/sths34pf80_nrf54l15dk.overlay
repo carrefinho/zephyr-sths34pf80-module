@@ -26,10 +26,10 @@
 
 		/* Sensor configuration using readable macros */
 		odr = <STHS34PF80_DT_ODR_15_HZ>;
-		avg-tobject = <STHS34PF80_DT_AVG_32>;
-		avg-tambient = <STHS34PF80_DT_AVG_8>;
-		presence-threshold = <200>;
-		presence-hysteresis = <32>;
+		// avg-tobject = <STHS34PF80_DT_AVG_32>;
+		// avg-tambient = <STHS34PF80_DT_AVG_8>;
+		// presence-threshold = <1000>;
+		// presence-hysteresis = <32>;
 
 		status = "okay";
 	};
