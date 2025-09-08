@@ -18,6 +18,10 @@ enum sths34pf80_channel {
 	STHS34PF80_CHAN_OBJECT_TEMP = SENSOR_CHAN_PRIV_START,
 	/** Motion detection flag. Value of 1 indicates motion detected, 0 = no motion */
 	STHS34PF80_CHAN_MOTION,
+	/** Raw presence algorithm output (int16_t value before threshold comparison) */
+	STHS34PF80_CHAN_PRESENCE_RAW,
+	/** Raw motion algorithm output (int16_t value before threshold comparison) */
+	STHS34PF80_CHAN_MOTION_RAW,
 };
 
 /* ODR constants for device tree and internal use */

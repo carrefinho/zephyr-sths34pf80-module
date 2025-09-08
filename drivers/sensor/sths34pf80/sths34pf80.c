@@ -41,10 +41,6 @@ static void sths34pf80_delay_ms(uint32_t ms)
 	k_msleep(ms);
 }
 
-
-
-
-
 static int sths34pf80_sample_fetch(const struct device *dev, enum sensor_channel chan)
 {
 	const struct sths34pf80_config *cfg = dev->config;
@@ -77,9 +73,9 @@ static int sths34pf80_sample_fetch(const struct device *dev, enum sensor_channel
 		return -EIO;
 	}
 
-	ret = sths34pf80_tobject_raw_get(ctx, &data->object_temp);
+	ret = sths34pf80_tobj_comp_raw_get(ctx, &data->object_temp);
 	if (ret != 0) {
-		LOG_ERR("Failed to read object temperature: %d", ret);
+		LOG_ERR("Failed to read compensated object temperature: %d", ret);
 		return -EIO;
 	}
 
@@ -137,6 +133,14 @@ static int sths34pf80_channel_get(const struct device *dev, enum sensor_channel 
 		break;
 	case STHS34PF80_CHAN_MOTION:
 		val->val1 = data->motion_detected ? 1 : 0;
+		val->val2 = 0;
+		break;
+	case STHS34PF80_CHAN_PRESENCE_RAW:
+		val->val1 = data->presence;
+		val->val2 = 0;
+		break;
+	case STHS34PF80_CHAN_MOTION_RAW:
+		val->val1 = data->motion;
 		val->val2 = 0;
 		break;
 	default:
