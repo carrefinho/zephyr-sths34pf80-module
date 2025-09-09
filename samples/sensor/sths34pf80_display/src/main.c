@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2024
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/sensor.h>
@@ -76,7 +71,7 @@ static void create_ui(void)
 
 	/* Presence raw section - title and value labels */
 	presence_title_label = lv_label_create(screen);
-	lv_label_set_text(presence_title_label, "PRESENCE");
+	lv_label_set_text(presence_title_label, "PRESENCE\nRAW");
 	lv_obj_set_style_text_font(presence_title_label, &TX_02_Medium_Condensed_20, LV_PART_MAIN);
 	lv_obj_set_style_text_color(presence_title_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
 	lv_obj_align(presence_title_label, LV_ALIGN_TOP_LEFT, 8, 10);
@@ -89,7 +84,7 @@ static void create_ui(void)
 
 	/* Motion raw section - title and value labels */
 	motion_title_label = lv_label_create(screen);
-	lv_label_set_text(motion_title_label, "MOTION");
+	lv_label_set_text(motion_title_label, "MOTION\nRAW");
 	lv_obj_set_style_text_font(motion_title_label, &TX_02_Medium_Condensed_20, LV_PART_MAIN);
 	lv_obj_set_style_text_color(motion_title_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
 	lv_obj_align_to(motion_title_label, presence_value_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 15);

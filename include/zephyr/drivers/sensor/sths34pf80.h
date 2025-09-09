@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2024
- * SPDX-License-Identifier: Apache-2.0
- */
-
 /**
  * @file
  * @brief Custom channels for STHS34PF80 IR temperature sensor

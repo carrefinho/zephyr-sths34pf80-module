@@ -1,7 +1,3 @@
-# STHS34PF80 IR temperature sensor with presence and motion detection
-# Copyright (c) 2024
-# SPDX-License-Identifier: Apache-2.0
-
 menuconfig STHS34PF80
 	bool "STHS34PF80 IR temperature sensor"
 	default y

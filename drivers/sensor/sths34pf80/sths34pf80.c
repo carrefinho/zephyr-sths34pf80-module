@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2024
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT st_sths34pf80
 
 #include <zephyr/device.h>

@@ -1,0 +1,1 @@
+add_subdirectory_ifdef(CONFIG_STHS34PF80 sths34pf80)

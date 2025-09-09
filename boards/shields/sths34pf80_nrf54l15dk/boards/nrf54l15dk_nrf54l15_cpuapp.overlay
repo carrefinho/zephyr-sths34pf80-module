@@ -1,9 +1,3 @@
-/*
- * Copyright (c) 2024
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
 /* Configure pinctrl for I2C21 using P0.00 (SCL) and P0.01 (SDA) */
 &pinctrl {
 	i2c21_default: i2c21_default {

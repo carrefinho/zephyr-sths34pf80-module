@@ -1,4 +1,1 @@
-# SPDX-License-Identifier: Apache-2.0
-# Copyright (c) 2024
-
 rsource "drivers/sensor/sths34pf80/Kconfig"

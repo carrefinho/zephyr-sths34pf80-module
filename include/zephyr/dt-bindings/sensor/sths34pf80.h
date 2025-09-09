@@ -1,7 +1,3 @@
-/*
- * Copyright (c) 2024
- * SPDX-License-Identifier: Apache-2.0
- */
 #ifndef ZEPHYR_INCLUDE_DT_BINDINGS_SENSOR_STHS34PF80_H_
 #define ZEPHYR_INCLUDE_DT_BINDINGS_SENSOR_STHS34PF80_H_
 

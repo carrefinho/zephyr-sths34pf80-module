@@ -1,8 +1,2 @@
-#
-# Copyright (c) 2024
-#
-# SPDX-License-Identifier: Apache-2.0
-#
-
 config SHIELD_STHS34PF80_NRF54L15DK
 	def_bool $(shields_list_contains,sths34pf80_nrf54l15dk)

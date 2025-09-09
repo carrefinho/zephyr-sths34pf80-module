@@ -1,14 +1,9 @@
-/*
- * Copyright (c) 2024
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #ifndef ZEPHYR_DRIVERS_SENSOR_STHS34PF80_STHS34PF80_H_
 #define ZEPHYR_DRIVERS_SENSOR_STHS34PF80_STHS34PF80_H_
 
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/i2c.h>
-#include "sths34pf80_reg.h"
+#include "sths34pf80_api/sths34pf80_reg.h"
 
 /* Custom sensor channels - these need to be defined here for applications */
 #include <zephyr/drivers/sensor.h>
